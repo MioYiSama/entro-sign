@@ -7,6 +7,7 @@
 - Use the `humanizer-zh` skill when writing the UI text.
 - Use [vite-plus](./node_modules/vite-plus/AGENTS.md) whenever possible.
 - Use `package.json#imports` instead of `tsconfig.json#compilerOptions.path`.
+- Quality gate: `uv check`, `uvx ruff check`, `vp check`.
 
 ## Project structure
 
