@@ -1,0 +1,156 @@
+import os
+from datetime import timedelta
+from zoneinfo import ZoneInfo
+
+from conftest import Harness, checked, image_bytes
+from fastapi.testclient import TestClient
+
+from entro_sign import app
+from entro_sign.constants import QR_GRACE_S, QR_PERIOD_S
+from entro_sign.models import Checkpoint, CheckpointKind
+from entro_sign.services.qr import make_token, parse_token, verify_slot
+
+
+def test_qr_window(h: Harness) -> None:
+    now = h.time.value
+    cp = Checkpoint(id=7, lesson_id=1, kind=CheckpointKind.checkin, opened_at=now,
+                    closes_at=now + timedelta(minutes=5), secret=os.urandom(32))
+    token, refresh = make_token(cp, now)
+    parsed = parse_token(token)
+    assert parsed is not None
+    checkpoint_id, slot, mac = parsed
+    assert checkpoint_id == cp.id
+    assert 0 < refresh <= QR_PERIOD_S * 1000
+    assert verify_slot(cp, slot, mac, now)
+    slot_end = now.fromtimestamp((slot + 1) * QR_PERIOD_S, now.tzinfo)
+    assert verify_slot(cp, slot, mac, slot_end + timedelta(seconds=QR_GRACE_S))
+    assert not verify_slot(cp, slot, mac, slot_end + timedelta(seconds=QR_GRACE_S, microseconds=1))
+    assert not verify_slot(cp, slot, "x" + mac[1:], now)
+    future = parse_token(make_token(cp, now + timedelta(seconds=QR_PERIOD_S))[0])
+    assert future is not None
+    assert not verify_slot(cp, future[1], future[2], now)
+
+
+def test_full_flow_present(h: Harness) -> None:
+    course, lesson, record = h.setup_record()
+    assert h.scan(record["checkpoint"]["id"])["id"] == record["id"]
+    assert h.verify_face(record["id"])["ok"]
+    result = h.location(record["id"])
+    assert result["ok"] and result["record"]["status"] == "success"
+    assert h.status(lesson["id"]) == "present"
+    checked(h.teacher.post(f"/api/teacher/lessons/{lesson['id']}/end"))
+    assert h.status(lesson["id"]) == "present"
+    history = checked(h.student.get(f"/api/student/courses/{course['id']}"))
+    assert history["lessons"][0]["status"] == "present"
+
+
+def test_location_appeal(h: Harness) -> None:
+    course, lesson, record = h.setup_record()
+    for approve in (True, False):
+        assert h.verify_face(record["id"])["ok"]
+        for _ in range(3):
+            failed = h.location(record["id"], lat=0.05)
+            assert not failed["ok"]
+        assert failed["record"]["location_ok"] is False
+        assert failed["record"]["status"] == "failed"
+        appeal = checked(h.student.post(f"/api/student/records/{record['id']}/requests", json={"kind": "location", "reason": "定位偏差"}))
+        assert h.status(lesson["id"]) == "pending"
+        checked(h.teacher.post(f"/api/teacher/requests/{appeal['id']}/review", json={"approve": approve}))
+        assert h.status(lesson["id"]) == ("present" if approve else "absent")
+        if approve:
+            checked(h.teacher.post(f"/api/teacher/lessons/{lesson['id']}/end"))
+            lesson = h.lesson(course["id"])
+            record = h.scan(lesson["checkpoints"][0]["id"])
+
+
+def test_both_fail_no_appeal(h: Harness) -> None:
+    _, lesson, record = h.setup_record()
+    h.face.match_result = False
+    for _ in range(3):
+        assert not h.verify_face(record["id"])["ok"]
+        assert not h.location(record["id"], lat=0.05)["ok"]
+    assert h.status(lesson["id"]) == "absent"
+    for kind in ("face", "location"):
+        checked(h.student.post(f"/api/student/records/{record['id']}/requests", json={"kind": kind, "reason": "申请"}), 409)
+
+
+def test_late_join(h: Harness) -> None:
+    course = h.course()
+    h.enroll()
+    lesson = h.lesson(course["id"])
+    cp = lesson["checkpoints"][0]["id"]
+    h.time.advance(minutes=10)
+    active = checked(h.student.get("/api/student/courses"))[0]["active"]
+    assert active["late_checkpoint_id"] == cp
+    record = checked(h.student.post(f"/api/student/checkpoints/{cp}/late"))
+    assert record["late"]
+    h.verify_face(record["id"])
+    result = h.location(record["id"])
+    assert result["record"]["status"] == "pending"
+    requests = checked(h.teacher.get("/api/teacher/requests", params={"status": "pending"}))
+    assert len(requests) == 1 and requests[0]["kind"] == "late"
+    checked(h.teacher.post(f"/api/teacher/requests/{requests[0]['id']}/review", json={"approve": True}))
+    assert h.status(lesson["id"]) == "late"
+    checked(h.teacher.post(f"/api/teacher/lessons/{lesson['id']}/end"))
+    lesson = h.lesson(course["id"])
+    h.time.advance(minutes=16)
+    checked(h.student.post(f"/api/student/checkpoints/{lesson['checkpoints'][0]['id']}/late"), 409)
+
+
+def test_checkpoint_rules(h: Harness) -> None:
+    _, lesson, record = h.setup_record()
+    h.verify_face(record["id"])
+    h.location(record["id"])
+    path = f"/api/teacher/lessons/{lesson['id']}/checkpoints"
+    checked(h.teacher.post(path, json={"kind": "recheck", "duration_s": 30}), 409)
+    checked(h.teacher.post(f"/api/teacher/checkpoints/{record['checkpoint']['id']}/close"))
+    recheck = checked(h.teacher.post(path, json={"kind": "recheck", "duration_s": 30}))
+    # The checkpoint response is a CheckpointOut.
+    checked(h.teacher.post(f"/api/teacher/checkpoints/{recheck['id']}/close"))
+    checkout = checked(h.teacher.post(path, json={"kind": "checkout", "duration_s": 30}))
+    checked(h.teacher.post(f"/api/teacher/checkpoints/{checkout['id']}/close"))
+    checked(h.teacher.post(path, json={"kind": "checkout", "duration_s": 30}), 409)
+    checked(h.teacher.post(path, json={"kind": "recheck", "duration_s": 30}), 409)
+    checked(h.teacher.post(f"/api/teacher/lessons/{lesson['id']}/end"))
+    h.time.advance(seconds=QR_GRACE_S + 1)
+    assert h.status(lesson["id"]) == "absent"
+
+
+def test_leave(h: Harness) -> None:
+    course = h.course()
+    upload = checked(h.student.post("/api/uploads", files={"file": ("proof.jpg", image_bytes(), "image/jpeg")}))
+    date = h.time.value.astimezone(ZoneInfo("Asia/Shanghai")).date().isoformat()
+    leave = checked(h.student.post("/api/student/leaves", json={"course_id": course["id"], "date": date, "reason": "身体不适", "upload_id": upload["id"]}))
+    checked(h.teacher.post(f"/api/teacher/requests/{leave['id']}/review", json={"approve": True}))
+    lesson = h.lesson(course["id"])
+    assert h.status(lesson["id"]) == "leave"
+    checked(h.student.post("/api/student/leaves", json={"course_id": course["id"], "date": date, "reason": "身体不适", "upload_id": upload["id"]}), 409)
+
+
+def test_override(h: Harness) -> None:
+    course = h.course()
+    lesson = h.lesson(course["id"])
+    checked(h.teacher.post(f"/api/teacher/lessons/{lesson['id']}/end"))
+    h.time.advance(minutes=16)
+    assert h.status(lesson["id"]) == "absent"
+    student = checked(h.student.get("/api/auth/me"))
+    path = f"/api/teacher/lessons/{lesson['id']}/students/{student['id']}/override"
+    checked(h.teacher.put(path, json={"status": "absent", "note": "缺勤"}))
+    assert h.status(lesson["id"]) == "absent"
+    checked(h.teacher.put(path, json={"status": "present", "note": "已核实"}))
+    assert h.status(lesson["id"]) == "present"
+    checked(h.teacher.delete(path), 204)
+    assert h.status(lesson["id"]) == "absent"
+
+
+def test_rbac(h: Harness) -> None:
+    course = h.course()
+    checked(h.student.get("/api/teacher/courses"), 403)
+    checked(h.anonymous.get("/api/teacher/courses"), 401)
+    checked(h.anonymous.post("/api/auth/register", json={"username": "badteacher", "password": "password123", "display_name": "无权限", "role": "teacher"}), 403)
+    other = TestClient(app)
+    try:
+        checked(other.post("/api/auth/register", json={"username": "teacher_b", "password": "password123", "display_name": "教师B", "role": "teacher", "teacher_code": "T0"}))
+        checked(other.get(f"/api/teacher/courses/{course['id']}"), 404)
+    finally:
+        other.close()

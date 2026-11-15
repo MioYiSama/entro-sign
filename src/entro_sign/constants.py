@@ -1,0 +1,13 @@
+from datetime import timedelta
+
+QR_PERIOD_S = 5
+QR_GRACE_S = 10
+LATE_WINDOW = timedelta(minutes=15)
+FACTOR_WINDOW = timedelta(minutes=10)
+MAX_ATTEMPTS = 3
+LOCATION_ACCURACY_CAP_M = 50
+FACE_MATCH_THRESHOLD = 0.363
+FACE_CONSISTENCY_THRESHOLD = 0.3
+CHALLENGE_TTL = timedelta(seconds=120)
+MAX_UPLOAD_BYTES = 8 * 1024 * 1024
+SESSION_COOKIE = "entro_session"
