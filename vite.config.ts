@@ -8,12 +8,13 @@ export default defineConfig({
       adapter: adapter({ fallback: "index.html" }),
     }),
   ]),
-  resolve: { tsconfigPaths: true },
   lint: {
     options: { typeAware: true, typeCheck: true },
   },
   fmt: {
-    svelte: true,
     ignorePatterns: ["src/lib/api.ts"],
+    svelte: true,
+    sortImports: true,
+    sortPackageJson: true,
   },
 });

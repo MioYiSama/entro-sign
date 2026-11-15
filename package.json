@@ -2,9 +2,13 @@
   "name": "entro-sign",
   "private": true,
   "type": "module",
+  "imports": {
+    "#lib/*": "./src/lib/*.ts"
+  },
   "scripts": {
+    "prepare": "svelte-kit sync || echo ''",
     "backend": "uv run fastapi dev -e entro_sign:app",
-    "api": "orval -i http://127.0.0.1:8000/openapi.json -o src/lib/api.ts --client svelte-query"
+    "api": "orval -i http://localhost:8000/openapi.json -o src/lib/api.ts --client svelte-query"
   },
   "devDependencies": {
     "@sveltejs/adapter-static": "^4.0.1",
