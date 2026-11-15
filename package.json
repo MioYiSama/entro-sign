@@ -1,0 +1,31 @@
+{
+  "name": "entro-sign",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "backend": "uv run fastapi dev -e entro_sign:app",
+    "api": "orval -i http://127.0.0.1:8000/openapi.json -o src/lib/api.ts --client svelte-query"
+  },
+  "devDependencies": {
+    "@sveltejs/adapter-static": "^4.0.1",
+    "@sveltejs/kit": "^3.2.0",
+    "@tanstack/svelte-query": "^6.4.1",
+    "orval": "^8.48.0",
+    "svelte": "^5.57.3",
+    "typescript": "6",
+    "vite": "npm:@voidzero-dev/vite-plus-core@1.6.0",
+    "vite-plus": "1.6.0"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "11.28.12",
+      "onFail": "download"
+    },
+    "runtime": {
+      "name": "node",
+      "version": "26.13.1",
+      "onFail": "download"
+    }
+  }
+}

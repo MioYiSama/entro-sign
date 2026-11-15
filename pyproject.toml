@@ -1,0 +1,6 @@
+[project]
+name = "entro-sign"
+version = "0.0.0"
+readme = "README.md"
+requires-python = ">=3.13,<3.14"
+dependencies = ["fastapi[standard]>=0.163.0"]
