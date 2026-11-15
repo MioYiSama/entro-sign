@@ -3,12 +3,7 @@
   import { page } from "$app/state";
   import { useQueryClient } from "@tanstack/svelte-query";
 
-  import {
-    createStudentListCourses,
-    getStudentListRequestsQueryKey,
-    studentRequestLeave,
-    uploadImage,
-  } from "#lib/api";
+  import { createStudentListCourses, studentRequestLeave, uploadImage } from "#lib/api";
   import { errorMessage } from "#lib/errors";
   import { todayLocal } from "#lib/labels";
 
@@ -47,7 +42,8 @@
         reason: reason.trim(),
         upload_id: upload.id,
       });
-      await queryClient.invalidateQueries({ queryKey: getStudentListRequestsQueryKey() });
+      // Leave changes requests, the active lesson card and lesson statuses alike.
+      await queryClient.invalidateQueries();
       await goto("/student/requests", { replace: true });
     } catch (err) {
       error = errorMessage(err);

@@ -167,6 +167,7 @@ ORM 模型（`models.py`）：**不定义 relationship**，一律显式 `select`
 
 - `student_appeal` POST `/student/records/{id}/requests` `{kind: "face" | "location", reason (1–500), upload_id?}`：仅当 `record.late` 为假、该因子为 `False` 且另一因子为 `True` 才允许，否则 409 `"当前状态不能申请"`；同记录同 kind 已有申请 → 409 `"已经提交过申请"`；`upload_id` 须属于本人，否则 404 `"文件不存在"`。不设截止时间。
 - `student_request_leave` POST `/student/leaves` `{course_id, date, reason (1–500), upload_id}`（凭据必填）：须已选课；同课程同日期已有 pending/approved 请假 → 409 `"这一天已经请过假"`。
+- 请假覆盖当天全部签到：同课程、同日期（课堂开始时间按时区换算）存在 pending/approved 请假时，`student_scan` 与 `student_late_join` 返回 409 `"这天已请假，不用签到"`，`ActiveLesson.on_leave = true` 且 `late_checkpoint_id = None`；判断统一用 `attendance.has_leave`。请假被驳回后恢复正常签到。
 - `student_list_requests` GET `/student/requests` → `[RequestOut]`，按 `created_at` 倒序。
 - `teacher_list_requests` GET `/teacher/requests?status=pending|approved|rejected`（省略=全部）→ 本人课程相关的 `[RequestOut{id, kind, status, reason, upload_id, created_at, reviewed_at, review_note, student: {id, display_name, student_no}, course: {id, name}, date, record: RecordBrief | None, lesson_id | None, checkpoint_kind | None}]`。归属：face/location/late 经 record → checkpoint → lesson → course；leave 经 `course_id`。
 - `teacher_review_request` POST `/teacher/requests/{id}/review` `{approve: bool, note?}`：非 pending → 409 `"申请已处理"`；写 status/reviewer/reviewed_at/note。审核不改记录本身，考勤由第 9 步动态计算。
@@ -184,7 +185,7 @@ ORM 模型（`models.py`）：**不定义 relationship**，一律显式 `select`
 `lesson_status(...) -> LessonStatus`（`present | late | leave | absent | pending`）：
 
 1. 有 override → override.status。
-2. 有 approved 的 leave 申请，`course_id` 相同且 `date == lesson.started_at` 转 `settings.timezone`（`zoneinfo.ZoneInfo`）后的日期 → leave。
+2. 有 approved 的 leave 申请，`course_id` 相同且 `date == lesson.started_at` 转 `settings.timezone`（`zoneinfo.ZoneInfo`）后的日期（`attendance.lesson_date`）→ leave；同条件下仅有 pending 请假 → pending（审核期间缺签不算缺勤）。
 3. 所有检查点状态：任一 failed → absent；否则任一 pending → pending；否则任一 late → late；否则 present。
 
 `async def compute_lesson(db, lesson, student_ids, now) -> dict[int, StudentLessonResult]`：一次性加载该课堂的 checkpoints、records、相关 requests、overrides、该课程当日 leaves，再调用上面两个函数。`StudentLessonResult` 为 dataclass：`status`、`cells: list[tuple[Checkpoint, CheckpointStatus, Record | None]]`、`override`。课程统计按课堂循环调用它（SQLite 规模足够）。

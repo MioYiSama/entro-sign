@@ -95,6 +95,7 @@ export interface ActiveLesson {
   open_checkpoint: CheckpointOut | null;
   late_checkpoint_id: number | null;
   late_until: string | null;
+  on_leave: boolean;
   records: RecordOut[];
 }
 

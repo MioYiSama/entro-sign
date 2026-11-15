@@ -64,7 +64,9 @@
     <section class="card now">
       <div class="spread">
         <h2>{course.name}</h2>
-        {#if a.open_checkpoint}
+        {#if a.on_leave}
+          <span class="kind leave">已请假</span>
+        {:else if a.open_checkpoint}
           <span class="kind">
             {checkpointKindLabel[a.open_checkpoint.kind]}
             <span class="num">{countdown(a.open_checkpoint.closes_at, now.value)}</span>
@@ -80,7 +82,9 @@
           继续{checkpointKindLabel[r.checkpoint.kind]}
         </a>
       {/each}
-      {#if a.open_checkpoint && !scannedOpen(a)}
+      {#if a.on_leave}
+        <!-- Leave covers the whole day: nothing to check in. -->
+      {:else if a.open_checkpoint && !scannedOpen(a)}
         {#if enrolled}
           <a class="btn block lg" href="/student/scan">扫码</a>
         {:else}
@@ -154,6 +158,10 @@
 
   .kind.late {
     color: var(--late);
+  }
+
+  .kind.leave {
+    color: var(--leave);
   }
 
   .dot {

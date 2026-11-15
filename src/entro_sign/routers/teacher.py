@@ -1,7 +1,6 @@
 import os
 import secrets
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import delete, func, or_, select, update
@@ -56,9 +55,12 @@ from entro_sign.schemas import (
     StatusCounts,
     StudentBrief,
 )
-from entro_sign.services.attendance import StudentLessonResult, compute_lesson
+from entro_sign.services.attendance import (
+    StudentLessonResult,
+    compute_lesson,
+    lesson_date,
+)
 from entro_sign.services.qr import make_token
-from entro_sign.settings import get_settings
 
 router = APIRouter(prefix="/teacher", dependencies=[Depends(require_teacher)])
 INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -153,12 +155,12 @@ async def _lesson_detail(db: AsyncSession, lesson: Lesson, now: datetime) -> Les
         select(Checkpoint).where(Checkpoint.lesson_id == lesson.id).order_by(Checkpoint.opened_at, Checkpoint.id)
     )).all()
     record_ids = select(Record.id).join(Checkpoint).where(Checkpoint.lesson_id == lesson.id)
-    lesson_date = lesson.started_at.astimezone(ZoneInfo(get_settings().timezone)).date()
+    day = lesson_date(lesson)
     pending = await db.scalar(select(func.count()).select_from(Request).where(
         Request.status == RequestStatus.pending,
         or_(
             Request.record_id.in_(record_ids),
-            (Request.kind == RequestKind.leave) & (Request.course_id == lesson.course_id) & (Request.date == lesson_date),
+            (Request.kind == RequestKind.leave) & (Request.course_id == lesson.course_id) & (Request.date == day),
         ),
     ))
     return LessonDetail(

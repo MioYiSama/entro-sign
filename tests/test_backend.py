@@ -2,7 +2,7 @@ import os
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 
-from conftest import Harness, checked, image_bytes
+from conftest import Harness, checked, image_bytes, qr_image
 from fastapi.testclient import TestClient
 
 from entro_sign import app
@@ -121,8 +121,20 @@ def test_leave(h: Harness) -> None:
     upload = checked(h.student.post("/api/uploads", files={"file": ("proof.jpg", image_bytes(), "image/jpeg")}))
     date = h.time.value.astimezone(ZoneInfo("Asia/Shanghai")).date().isoformat()
     leave = checked(h.student.post("/api/student/leaves", json={"course_id": course["id"], "date": date, "reason": "身体不适", "upload_id": upload["id"]}))
-    checked(h.teacher.post(f"/api/teacher/requests/{leave['id']}/review", json={"approve": True}))
+    h.enroll()
     lesson = h.lesson(course["id"])
+    cp = lesson["checkpoints"][0]["id"]
+    # A pending leave already exempts the student: no scan, no late join, and missed check-ins aren't absences.
+    qr = checked(h.teacher.get(f"/api/teacher/checkpoints/{cp}/qr"))
+    checked(h.student.post("/api/student/scan", files={"image": ("qr.png", qr_image(qr["token"]), "image/png")}), 409)
+    checked(h.teacher.post(f"/api/teacher/checkpoints/{cp}/close"))
+    h.time.advance(minutes=1)
+    active = checked(h.student.get("/api/student/courses"))[0]["active"]
+    assert active["on_leave"] and active["late_checkpoint_id"] is None
+    checked(h.student.post(f"/api/student/checkpoints/{cp}/late"), 409)
+    h.time.advance(minutes=15)
+    assert h.status(lesson["id"]) == "pending"
+    checked(h.teacher.post(f"/api/teacher/requests/{leave['id']}/review", json={"approve": True}))
     assert h.status(lesson["id"]) == "leave"
     checked(h.student.post("/api/student/leaves", json={"course_id": course["id"], "date": date, "reason": "身体不适", "upload_id": upload["id"]}), 409)
 

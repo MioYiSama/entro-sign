@@ -51,12 +51,18 @@ from entro_sign.schemas import (
     StudentLessonRow,
     UserOut,
 )
-from entro_sign.services.attendance import checkpoint_status, compute_lesson
+from entro_sign.services.attendance import (
+    checkpoint_status,
+    compute_lesson,
+    has_leave,
+    lesson_date,
+)
 from entro_sign.services.face import FaceEngine, consume_challenge, get_face_engine
 from entro_sign.services.geo import haversine_m
 from entro_sign.services.qr import decode_tokens, parse_token, verify_slot
 
 router = APIRouter(prefix="/student", dependencies=[Depends(require_student)], tags=["student"])
+ON_LEAVE = "这天已请假，不用签到"
 
 
 async def enrolled_course(db: AsyncSession, course_id: int, student_id: int) -> Course:
@@ -91,13 +97,15 @@ async def student_course_out(db: AsyncSession, course: Course, student_id: int) 
         records = list(await db.scalars(select(Record).join(Checkpoint).where(
             Checkpoint.lesson_id == lesson.id, Record.student_id == student_id)))
         open_cp = next((cp for cp in cps if cp.opened_at <= now <= cp.closes_at), None)
-        late_cp = next((cp for cp in cps if cp.kind == CheckpointKind.checkin
-                        and cp.closes_at < now <= cp.opened_at + LATE_WINDOW
-                        and all(r.checkpoint_id != cp.id for r in records)), None)
+        on_leave = await has_leave(db, student_id, course.id, lesson_date(lesson))
+        late_cp = None if on_leave else next((cp for cp in cps if cp.kind == CheckpointKind.checkin
+                                              and cp.closes_at < now <= cp.opened_at + LATE_WINDOW
+                                              and all(r.checkpoint_id != cp.id for r in records)), None)
         active = ActiveLesson(lesson_id=lesson.id, started_at=lesson.started_at,
                               open_checkpoint=checkpoint_out(open_cp, now) if open_cp else None,
                               late_checkpoint_id=late_cp.id if late_cp else None,
                               late_until=late_cp.opened_at + LATE_WINDOW if late_cp else None,
+                              on_leave=on_leave,
                               records=[await record_out(db, record) for record in records])
     return StudentCourse(id=course.id, name=course.name, teacher_name=teacher.display_name, active=active)
 
@@ -197,6 +205,8 @@ async def student_scan(db: DB, student: Student, image: Annotated[UploadFile, Fi
         raise HTTPException(409, "本次签到已结束")
     if await db.get(Enrollment, (lesson.course_id, student.id)) is None:
         raise HTTPException(403, "你不在这门课程中")
+    if await has_leave(db, student.id, lesson.course_id, lesson_date(lesson)):
+        raise HTTPException(409, ON_LEAVE)
     record = await db.scalar(select(Record).where(Record.checkpoint_id == cp.id, Record.student_id == student.id))
     if record is None:
         record = await new_record(db, cp.id, student.id, late=False)
@@ -214,6 +224,8 @@ async def student_late_join(checkpoint_id: int, db: DB, student: Student) -> Rec
             or await db.get(FaceProfile, student.id) is None
             or await db.scalar(select(Record.id).where(Record.checkpoint_id == cp.id, Record.student_id == student.id)) is not None):
         raise HTTPException(409, "现在不能迟到签到")
+    if await has_leave(db, student.id, lesson.course_id, lesson_date(lesson)):
+        raise HTTPException(409, ON_LEAVE)
     return await record_out(db, await new_record(db, cp.id, student.id, late=True))
 
 
@@ -304,11 +316,7 @@ async def student_appeal(record_id: int, body: AppealIn, db: DB, student: Studen
 async def student_request_leave(body: LeaveIn, db: DB, student: Student) -> RequestOut:
     await enrolled_course(db, body.course_id, student.id)
     await own_upload(db, body.upload_id, student.id)
-    existing = await db.scalar(select(Request.id).where(
-        Request.student_id == student.id, Request.course_id == body.course_id,
-        Request.kind == RequestKind.leave, Request.date == body.date,
-        Request.status.in_([RequestStatus.pending, RequestStatus.approved])))
-    if existing is not None:
+    if await has_leave(db, student.id, body.course_id, body.date):
         raise HTTPException(409, "这一天已经请过假")
     req = Request(student_id=student.id, kind=RequestKind.leave, status=RequestStatus.pending,
                   course_id=body.course_id, date=body.date, reason=body.reason,

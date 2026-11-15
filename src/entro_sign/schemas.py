@@ -207,6 +207,7 @@ class ActiveLesson(Out):
     open_checkpoint: CheckpointOut | None
     late_checkpoint_id: int | None
     late_until: datetime | None
+    on_leave: bool
     records: list[RecordOut]
 
 

@@ -1,7 +1,7 @@
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
@@ -28,6 +28,23 @@ class StudentLessonResult:
     status: LessonStatus
     cells: list[tuple[Checkpoint, CheckpointStatus, Record | None]]
     override: AttendanceOverride | None
+
+
+LIVE_LEAVE = (RequestStatus.pending, RequestStatus.approved)
+
+
+def lesson_date(lesson: Lesson) -> date:
+    """The local calendar day a lesson belongs to; leave is requested per course and day."""
+    return lesson.started_at.astimezone(ZoneInfo(get_settings().timezone)).date()
+
+
+async def has_leave(db: AsyncSession, student_id: int, course_id: int, day: date) -> bool:
+    """A pending or approved leave exempts the student from every check-in that day."""
+    return await db.scalar(select(Request.id).where(
+        Request.student_id == student_id, Request.course_id == course_id,
+        Request.kind == RequestKind.leave, Request.date == day,
+        Request.status.in_(LIVE_LEAVE),
+    ).limit(1)) is not None
 
 
 def checkpoint_status(
@@ -82,19 +99,20 @@ def lesson_status(
     checkpoint_statuses: Iterable[CheckpointStatus],
     leave_requests: Iterable[Request],
     override: AttendanceOverride | None,
-    timezone: str = "Asia/Shanghai",
 ) -> LessonStatus:
     if override is not None:
         return override.status
-    lesson_date = lesson.started_at.astimezone(ZoneInfo(timezone)).date()
-    if any(
-        req.kind == RequestKind.leave
-        and req.status == RequestStatus.approved
-        and req.course_id == lesson.course_id
-        and req.date == lesson_date
+    day = lesson_date(lesson)
+    leave_statuses = {
+        req.status
         for req in leave_requests
-    ):
+        if req.kind == RequestKind.leave and req.course_id == lesson.course_id and req.date == day
+    }
+    if RequestStatus.approved in leave_statuses:
         return LessonStatus.leave
+    # Missed check-ins don't count while the leave awaits review.
+    if RequestStatus.pending in leave_statuses:
+        return LessonStatus.pending
     statuses = set(checkpoint_statuses)
     if CheckpointStatus.failed in statuses:
         return LessonStatus.absent
@@ -133,13 +151,11 @@ async def compute_lesson(
             AttendanceOverride.student_id.in_(student_ids),
         )
     )).all()
-    timezone = get_settings().timezone
-    lesson_date = lesson.started_at.astimezone(ZoneInfo(timezone)).date()
     leaves = (await db.scalars(
         select(Request).where(
             Request.kind == RequestKind.leave,
             Request.course_id == lesson.course_id,
-            Request.date == lesson_date,
+            Request.date == lesson_date(lesson),
             Request.student_id.in_(student_ids),
         )
     )).all()
@@ -163,7 +179,7 @@ async def compute_lesson(
         override = overrides_by_student.get(student_id)
         results[student_id] = StudentLessonResult(
             status=lesson_status(
-                lesson, (status for _, status, _ in cells), leaves_by_student.get(student_id, ()), override, timezone
+                lesson, (status for _, status, _ in cells), leaves_by_student.get(student_id, ()), override
             ),
             cells=cells,
             override=override,
