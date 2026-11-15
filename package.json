@@ -10,6 +10,7 @@
   "scripts": {
     "prepare": "svelte-kit sync || echo ''",
     "backend": "uv run fastapi dev -e entro_sign:app",
+    "dev:lan": "vp dev --host --mode lan",
     "api": "orval"
   },
   "devDependencies": {
@@ -18,6 +19,7 @@
     "@sveltejs/kit": "^3.2.0",
     "@tanstack/svelte-query": "^6.4.1",
     "@types/leaflet": "^1.9.22",
+    "@vitejs/plugin-basic-ssl": "^2.3.0",
     "leaflet": "^1.9.4",
     "orval": "^8.48.0",
     "svelte": "^5.57.3",

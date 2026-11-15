@@ -3,6 +3,10 @@ export async function openCamera(
   facing: "user" | "environment",
   ideal: { width: number; height: number },
 ): Promise<MediaStream> {
+  // Browsers hide `mediaDevices` entirely outside a secure context (e.g. http://<LAN IP>).
+  if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+    throw new DOMException("insecure context", "SecurityError");
+  }
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: false,
     video: {
@@ -43,8 +47,15 @@ export function stopCamera(stream: MediaStream | null | undefined): void {
   stream?.getTracks().forEach((t) => t.stop());
 }
 
+export const INSECURE_MESSAGE = "请用 HTTPS 地址打开";
+
+const CAMERA_ERRORS: Record<string, string> = {
+  SecurityError: INSECURE_MESSAGE,
+  NotAllowedError: "没有摄像头权限",
+  NotFoundError: "没有找到摄像头",
+  NotReadableError: "摄像头被其他程序占用",
+};
+
 export function cameraErrorMessage(err: unknown): string {
-  if (err instanceof DOMException && err.name === "NotAllowedError") return "没有摄像头权限";
-  if (err instanceof DOMException && err.name === "NotFoundError") return "没有找到摄像头";
-  return "无法打开摄像头";
+  return (err instanceof DOMException && CAMERA_ERRORS[err.name]) || "无法打开摄像头";
 }

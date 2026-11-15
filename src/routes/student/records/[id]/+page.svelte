@@ -13,6 +13,7 @@
     studentVerifyLocation,
     uploadImage,
   } from "#lib/api";
+  import { INSECURE_MESSAGE } from "#lib/camera";
   import { errorMessage } from "#lib/errors";
   import { checkpointKindLabel, countdown, requestStatusLabel } from "#lib/labels";
   import { useNow } from "#lib/now.svelte";
@@ -47,6 +48,10 @@
 
   function verifyLocation() {
     locMessage = "";
+    if (!window.isSecureContext) {
+      locMessage = INSECURE_MESSAGE;
+      return;
+    }
     if (!navigator.geolocation) {
       locMessage = "这台设备不能定位";
       return;
