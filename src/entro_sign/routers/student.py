@@ -1,3 +1,4 @@
+import logging
 import random
 from datetime import timedelta
 from typing import Annotated
@@ -59,9 +60,18 @@ from entro_sign.services.attendance import (
 )
 from entro_sign.services.face import FaceEngine, consume_challenge, get_face_engine
 from entro_sign.services.geo import haversine_m
-from entro_sign.services.qr import decode_tokens, parse_token, verify_slot
+from entro_sign.services.seal import (
+    find_seals,
+    measure,
+    parse_token,
+    slot_open,
+    slot_seed,
+)
+from entro_sign.settings import get_settings
 
 router = APIRouter(prefix="/student", dependencies=[Depends(require_student)], tags=["student"])
+# uvicorn configures only its own loggers; this one reaches the server console.
+log = logging.getLogger("uvicorn.error")
 ON_LEAVE = "这天已请假，不用签到"
 
 
@@ -185,21 +195,28 @@ async def new_record(db: AsyncSession, checkpoint_id: int, student_id: int, *, l
 async def student_scan(db: DB, student: Student, image: Annotated[UploadFile, File()]) -> RecordOut:
     if await db.get(FaceProfile, student.id) is None:
         raise HTTPException(409, "请先录入人脸")
-    tokens = await run_in_threadpool(decode_tokens, await read_image(image))
-    if not tokens:
+    gray, seals = await run_in_threadpool(find_seals, await read_image(image))
+    if not seals:
         raise HTTPException(422, "没有识别到二维码")
     now = clock.now()
     cp = None
-    for text in tokens:
+    live = False
+    for text, quad in seals:
         parsed = parse_token(text)
         if parsed is None:
             continue
         candidate = await db.get(Checkpoint, parsed[0])
-        if candidate is not None and verify_slot(candidate, parsed[1], parsed[2], now):
+        if candidate is None or not slot_open(candidate, parsed[1], now):
+            continue
+        live = True
+        kbits = await run_in_threadpool(measure, gray, quad, slot_seed(candidate, parsed[1]))
+        # The numbers real phones reach are what `seal_min_kbits` has to be tuned against.
+        log.info("scan: student %s, checkpoint %s, %.1f kbit", student.id, candidate.id, kbits)
+        if kbits >= get_settings().seal_min_kbits:
             cp = candidate
             break
     if cp is None:
-        raise HTTPException(422, "二维码已过期")
+        raise HTTPException(422, "画面不够清晰，请靠近屏幕重拍" if live else "二维码已过期")
     lesson = await db.get_one(Lesson, cp.lesson_id)
     if lesson.ended_at is not None or now > cp.closes_at + timedelta(seconds=QR_GRACE_S):
         raise HTTPException(409, "本次签到已结束")

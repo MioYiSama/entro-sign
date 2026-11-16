@@ -12,6 +12,8 @@ class Settings(BaseSettings):
     timezone: str = "Asia/Shanghai"
     cookie_secure: bool = False
     session_ttl_days: int = 30
+    # Kilobits of the code's noise field a scan must reproduce; see docs/SEAL.md.
+    seal_min_kbits: float = 48.0
 
 
 @lru_cache

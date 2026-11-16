@@ -6,6 +6,9 @@
   import { cameraErrorMessage, captureJpeg, openCamera, stopCamera } from "#lib/camera";
   import { errorMessage } from "#lib/errors";
 
+  // Upload exactly what the viewfinder shows.
+  const VIEWFINDER = 3 / 4;
+
   let video: HTMLVideoElement;
   let stream: MediaStream | null = null;
   let ready = $state(false);
@@ -14,7 +17,8 @@
 
   onMount(() => {
     let disposed = false;
-    openCamera(video, "environment", { width: 1920, height: 1080 }).then(
+    // The server measures fine detail around the QR, so take all the pixels the camera has.
+    openCamera(video, "environment", { width: 3840, height: 2160 }).then(
       (s) => {
         if (disposed) return stopCamera(s);
         stream = s;
@@ -32,7 +36,7 @@
     busy = true;
     error = "";
     try {
-      const image = await captureJpeg(video, 1920, 0.92);
+      const image = await captureJpeg(video, 1920, 0.92, VIEWFINDER);
       const record = await studentScan({ image });
       await goto(`/student/records/${record.id}`, { replace: true });
     } catch (e) {
@@ -44,7 +48,7 @@
 </script>
 
 <main class="page">
-  <div class="viewfinder">
+  <div class="viewfinder" style:aspect-ratio={VIEWFINDER}>
     <video bind:this={video} muted playsinline></video>
     <span class="corner"></span>
   </div>
@@ -55,7 +59,6 @@
 <style>
   .viewfinder {
     position: relative;
-    aspect-ratio: 3 / 4;
     border-radius: var(--r-xl);
     overflow: hidden;
     background: #1d1c1b;

@@ -2,33 +2,51 @@ import os
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 
-from conftest import Harness, checked, image_bytes, qr_image
+from conftest import Harness, checked, image_bytes, seal_image
 from fastapi.testclient import TestClient
 
 from entro_sign import app
 from entro_sign.constants import QR_GRACE_S, QR_PERIOD_S
 from entro_sign.models import Checkpoint, CheckpointKind
-from entro_sign.services.qr import make_token, parse_token, verify_slot
+from entro_sign.services.seal import make_seal, parse_token, slot_open, slot_seed
 
 
 def test_qr_window(h: Harness) -> None:
     now = h.time.value
     cp = Checkpoint(id=7, lesson_id=1, kind=CheckpointKind.checkin, opened_at=now,
                     closes_at=now + timedelta(minutes=5), secret=os.urandom(32))
-    token, refresh = make_token(cp, now)
+    token, seed, refresh = make_seal(cp, now)
     parsed = parse_token(token)
     assert parsed is not None
-    checkpoint_id, slot, mac = parsed
+    checkpoint_id, slot = parsed
     assert checkpoint_id == cp.id
+    assert seed == slot_seed(cp, slot)
     assert 0 < refresh <= QR_PERIOD_S * 1000
-    assert verify_slot(cp, slot, mac, now)
+    assert slot_open(cp, slot, now)
     slot_end = now.fromtimestamp((slot + 1) * QR_PERIOD_S, now.tzinfo)
-    assert verify_slot(cp, slot, mac, slot_end + timedelta(seconds=QR_GRACE_S))
-    assert not verify_slot(cp, slot, mac, slot_end + timedelta(seconds=QR_GRACE_S, microseconds=1))
-    assert not verify_slot(cp, slot, "x" + mac[1:], now)
-    future = parse_token(make_token(cp, now + timedelta(seconds=QR_PERIOD_S))[0])
-    assert future is not None
-    assert not verify_slot(cp, future[1], future[2], now)
+    assert slot_open(cp, slot, slot_end + timedelta(seconds=QR_GRACE_S))
+    assert not slot_open(cp, slot, slot_end + timedelta(seconds=QR_GRACE_S, microseconds=1))
+    later, later_seed, _ = make_seal(cp, now + timedelta(seconds=QR_PERIOD_S))
+    future = parse_token(later)
+    assert future is not None and later_seed != seed
+    assert not slot_open(cp, future[1], now)
+
+
+def test_scan_needs_the_field(h: Harness) -> None:
+    course = h.course()
+    h.enroll()
+    cp = h.lesson(course["id"])["checkpoints"][0]["id"]
+    qr = checked(h.teacher.get(f"/api/teacher/checkpoints/{cp}/qr"))
+
+    def scan(image: bytes, status: int) -> dict:
+        return checked(h.student.post("/api/student/scan", files={"image": ("qr.png", image, "image/png")}), status)
+
+    # The header alone still reads, but the field around it has to survive too.
+    assert scan(seal_image(qr, blur=4), 422)["detail"] == "画面不够清晰，请靠近屏幕重拍"
+    # A field from another slot is worth nothing, however sharp.
+    assert scan(seal_image({**qr, "seed": "00" * 32}), 422)["detail"] == "画面不够清晰，请靠近屏幕重拍"
+    h.time.advance(seconds=QR_PERIOD_S + QR_GRACE_S + 1)
+    assert scan(seal_image(qr), 422)["detail"] == "二维码已过期"
 
 
 def test_full_flow_present(h: Harness) -> None:
@@ -126,7 +144,7 @@ def test_leave(h: Harness) -> None:
     cp = lesson["checkpoints"][0]["id"]
     # A pending leave already exempts the student: no scan, no late join, and missed check-ins aren't absences.
     qr = checked(h.teacher.get(f"/api/teacher/checkpoints/{cp}/qr"))
-    checked(h.student.post("/api/student/scan", files={"image": ("qr.png", qr_image(qr["token"]), "image/png")}), 409)
+    checked(h.student.post("/api/student/scan", files={"image": ("qr.png", seal_image(qr), "image/png")}), 409)
     checked(h.teacher.post(f"/api/teacher/checkpoints/{cp}/close"))
     h.time.advance(minutes=1)
     active = checked(h.student.get("/api/student/courses"))[0]["active"]

@@ -344,6 +344,7 @@ export interface OverrideIn {
 
 export interface QrOut {
   token: string;
+  seed: string;
   refresh_in_ms: number;
   closes_at: string;
 }

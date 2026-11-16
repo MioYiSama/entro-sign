@@ -164,6 +164,7 @@ class OverrideIn(BaseModel):
 
 class QrOut(BaseModel):
     token: str
+    seed: str
     refresh_in_ms: int
     closes_at: datetime
 

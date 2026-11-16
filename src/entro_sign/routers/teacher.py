@@ -60,7 +60,7 @@ from entro_sign.services.attendance import (
     compute_lesson,
     lesson_date,
 )
-from entro_sign.services.qr import make_token
+from entro_sign.services.seal import make_seal
 
 router = APIRouter(prefix="/teacher", dependencies=[Depends(require_teacher)])
 INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -344,8 +344,8 @@ async def teacher_checkpoint_qr(checkpoint_id: int, db: DB, teacher: Teacher) ->
     now = clock.now()
     if now > cp.closes_at:
         raise HTTPException(409, "放映已结束")
-    token, refresh_in_ms = make_token(cp, now)
-    return QrOut(token=token, refresh_in_ms=refresh_in_ms, closes_at=cp.closes_at)
+    token, seed, refresh_in_ms = make_seal(cp, now)
+    return QrOut(token=token, seed=seed.hex(), refresh_in_ms=refresh_in_ms, closes_at=cp.closes_at)
 
 
 @router.post("/lessons/{lesson_id}/end", response_model=LessonDetail)

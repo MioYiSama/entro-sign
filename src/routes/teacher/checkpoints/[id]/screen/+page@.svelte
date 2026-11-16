@@ -1,11 +1,12 @@
 <script lang="ts">
   import { page } from "$app/state";
-  import { renderSVG } from "uqr";
+  import { onMount } from "svelte";
 
   import { createTeacherGetLesson, type QrOut, teacherCheckpointQr } from "#lib/api";
   import { errorMessage, errorStatus } from "#lib/errors";
   import { checkpointKindLabel, countdown } from "#lib/labels";
   import { useNow } from "#lib/now.svelte";
+  import { createSeal, FRAME_MS, FRAMES, GRID } from "#lib/seal";
 
   const id = $derived(Number(page.params.id));
   const lessonId = $derived(Number(page.url.searchParams.get("lesson")));
@@ -46,8 +47,40 @@
     };
   });
 
-  const svg = $derived(qr ? renderSVG(qr.token, { ecc: "M", border: 2 }) : "");
+  // Whole device pixels per cell: a fractional scale would smear the cells into each other.
+  let side = $state(0);
+  const fit = () => {
+    const ratio = window.devicePixelRatio;
+    const room = Math.min(window.innerHeight * 0.88, window.innerWidth * 0.92) * ratio;
+    side = (Math.max(1, Math.floor(room / GRID)) * GRID) / ratio;
+  };
+  onMount(fit);
+
+  // Repaint the noise field 30 times a second; every slot brings a new token and seed.
+  let canvas = $state<HTMLCanvasElement>();
+  $effect(() => {
+    if (!qr || !canvas) return;
+    const cells = createSeal(qr.token, qr.seed);
+    const context = canvas.getContext("2d")!;
+    const image = context.createImageData(GRID, GRID);
+    const pixels = new Uint32Array(image.data.buffer);
+    const start = performance.now();
+    let shown = -1;
+    let request = requestAnimationFrame(function draw(time) {
+      const frame = Math.max(0, Math.floor((time - start) / FRAME_MS)) % FRAMES;
+      if (frame !== shown) {
+        shown = frame;
+        const greys = cells(frame);
+        for (let i = 0; i < greys.length; i++) pixels[i] = 0xff000000 | (greys[i] * 0x010101);
+        context.putImageData(image, 0, 0);
+      }
+      request = requestAnimationFrame(draw);
+    });
+    return () => cancelAnimationFrame(request);
+  });
 </script>
+
+<svelte:window onresize={fit} />
 
 <svelte:head><title>投屏 · 熵签</title></svelte:head>
 
@@ -55,7 +88,7 @@
   {#if ended}
     <p class="ended">已结束</p>
   {:else if qr}
-    <div class="qr">{@html svg}</div>
+    <canvas bind:this={canvas} width={GRID} height={GRID} style:width="{side}px"></canvas>
     <p class="meta">
       {#if lesson.data}<span>{lesson.data.course.name}</span>{/if}
       {#if kind}<span>{checkpointKindLabel[kind]}</span>{/if}
@@ -79,15 +112,9 @@
     gap: var(--s-5);
   }
 
-  .qr {
-    width: min(80vh, 80vw);
-    height: min(80vh, 80vw);
-  }
-
-  .qr :global(svg) {
-    width: 100%;
-    height: 100%;
-    display: block;
+  canvas {
+    aspect-ratio: 1;
+    image-rendering: pixelated;
   }
 
   .meta {

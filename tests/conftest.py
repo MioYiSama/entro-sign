@@ -5,11 +5,11 @@ from datetime import UTC, datetime, timedelta
 import cv2
 import numpy as np
 import pytest
-import zxingcpp
 from fastapi.testclient import TestClient
 
 from entro_sign import app, clock
 from entro_sign.services.face import LivenessResult, get_face_engine
+from entro_sign.services.seal import render
 from entro_sign.settings import get_settings
 
 
@@ -37,8 +37,12 @@ def image_bytes() -> bytes:
     return encoded.tobytes()
 
 
-def qr_image(token: str) -> bytes:
-    image = np.asarray(zxingcpp.create_barcode(token, zxingcpp.BarcodeFormat.QRCode).to_image(scale=8))
+def seal_image(qr: dict, blur: float = 0) -> bytes:
+    """A straight-on capture of one frame of the code a teacher's screen would show."""
+    image = np.kron(render(qr["token"], bytes.fromhex(qr["seed"]), 3), np.ones((4, 4), np.uint8))
+    image = cv2.copyMakeBorder(image, 32, 32, 32, 32, cv2.BORDER_CONSTANT, value=255)
+    if blur:
+        image = cv2.GaussianBlur(image, (0, 0), blur)
     ok, encoded = cv2.imencode(".png", image)
     assert ok
     return encoded.tobytes()
@@ -80,7 +84,7 @@ class Harness:
 
     def scan(self, checkpoint_id: int) -> dict:
         qr = checked(self.teacher.get(f"/api/teacher/checkpoints/{checkpoint_id}/qr"))
-        return checked(self.student.post("/api/student/scan", files={"image": ("qr.png", qr_image(qr["token"]), "image/png")}))
+        return checked(self.student.post("/api/student/scan", files={"image": ("qr.png", seal_image(qr), "image/png")}))
 
     def setup_record(self) -> tuple[dict, dict, dict]:
         course = self.course()

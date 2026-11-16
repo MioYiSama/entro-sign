@@ -22,18 +22,27 @@ export async function openCamera(
   return stream;
 }
 
-/** Grab the raw (never mirrored) frame, scaled so its longest side is at most `maxSide`. */
+/**
+ * Grab the raw (never mirrored) frame, scaled so its longest side is at most `maxSide`.
+ * With `aspect` (width / height) only the centre crop of that shape is kept, which is what
+ * an `object-fit: cover` preview of the same shape shows.
+ */
 export function captureJpeg(
   video: HTMLVideoElement,
   maxSide: number,
   quality: number,
+  aspect?: number,
 ): Promise<Blob> {
-  const { videoWidth: w, videoHeight: h } = video;
+  const { videoWidth, videoHeight } = video;
+  const w = aspect ? Math.min(videoWidth, videoHeight * aspect) : videoWidth;
+  const h = aspect ? Math.min(videoHeight, videoWidth / aspect) : videoHeight;
   const scale = Math.min(1, maxSide / Math.max(w, h));
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(w * scale);
   canvas.height = Math.round(h * scale);
-  canvas.getContext("2d")!.drawImage(video, 0, 0, canvas.width, canvas.height);
+  const x = (videoWidth - w) / 2;
+  const y = (videoHeight - h) / 2;
+  canvas.getContext("2d")!.drawImage(video, x, y, w, h, 0, 0, canvas.width, canvas.height);
   const { promise, resolve, reject } = Promise.withResolvers<Blob>();
   canvas.toBlob(
     (blob) => (blob ? resolve(blob) : reject(new Error("capture failed"))),
