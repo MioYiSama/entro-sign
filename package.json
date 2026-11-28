@@ -10,6 +10,7 @@
   "scripts": {
     "prepare": "svelte-kit sync || echo ''",
     "backend": "uv run fastapi dev -e entro_sign:app",
+    "serve": "uv run fastapi run -e entro_sign:app --host 127.0.0.1 --port 8000 --workers 1 --proxy-headers",
     "dev:lan": "vp dev --host --mode lan",
     "api": "orval"
   },

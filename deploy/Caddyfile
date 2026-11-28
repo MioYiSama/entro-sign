@@ -1,0 +1,7 @@
+# HTTPS in front of `vp run serve`. Phones only open the camera and geolocation over HTTPS.
+# ENTRO_SIGN_SITE: a domain name that resolves to this machine (automatic certificate), or
+# an address such as 192.168.1.20 together with `tls internal` (see README).
+{$ENTRO_SIGN_SITE} {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8000
+}

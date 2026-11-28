@@ -35,3 +35,72 @@
 1. 对于「早退」：由于效率的极大提高，因此可以在课间或课后发起「续签」和「签退」请求。
 2. 对于「迟到」：允许在窗口期内只收集部分认证因素，稍后在课间找教师审核。
 3. 对于「请假」：允许学生在系统上发起申请并提供请假条凭据，由教师审核。
+
+## 运行与部署
+
+### 开发
+
+安装依赖：
+
+```sh
+uv sync
+vp install
+```
+
+在一个终端启动后端，在另一个终端启动前端：
+
+```sh
+ENTRO_SIGN_TEACHER_CODE=<自定> vp run backend
+```
+
+```sh
+vp dev
+```
+
+手机调试时，改用 `vp run dev:lan` 启动前端，打开 `https://<局域网 IP>:5173` 并信任自签名证书。
+
+### 部署
+
+1. 在仓库根目录构建前端：
+
+   ```sh
+   vp build
+   ```
+
+   产物位于 `build/`，由后端提供。启动后端时也必须位于仓库根目录。
+
+2. 提前下载人脸模型，使用与运行服务时相同的 `ENTRO_SIGN_DATA_DIR`：
+
+   ```sh
+   uv run python -c "from entro_sign.services.face import FaceEngine; FaceEngine()"
+   ```
+
+   如果服务器无法访问 GitHub，在其他机器下载以下文件，复制到 `$ENTRO_SIGN_DATA_DIR/models/`：
+
+   - [face_detection_yunet_2023mar.onnx](https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx)
+   - [face_recognition_sface_2021dec.onnx](https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx)
+
+3. 设置下表中的环境变量，然后运行 `vp run serve`。服务只监听本机，使用单个 worker，避免 SQLite 写入争用。可用 systemd 等进程管理器保持服务运行。
+
+4. 在前面运行 Caddy：
+
+   ```sh
+   ENTRO_SIGN_SITE=<域名> caddy run --config deploy/Caddyfile
+   ```
+
+   域名解析到服务器且 80、443 端口可访问时，Caddy 会自动获取证书。仅在局域网使用且没有域名时，可在站点配置块中加入 `tls internal`，但每部手机都必须安装并信任 Caddy 的本地根证书；对整个班级这样做并不实际，建议使用域名。
+
+### 环境变量
+
+| 变量                          | 默认值          | 含义                                                      |
+| ----------------------------- | --------------- | --------------------------------------------------------- |
+| `ENTRO_SIGN_DATA_DIR`         | `data`          | 数据目录                                                  |
+| `ENTRO_SIGN_TEACHER_CODE`     | 空              | 教师注册码；为空时禁止教师注册                            |
+| `ENTRO_SIGN_TIMEZONE`         | `Asia/Shanghai` | 时区                                                      |
+| `ENTRO_SIGN_COOKIE_SECURE`    | `false`         | 部署在 HTTPS 后面时设为 `true`                            |
+| `ENTRO_SIGN_SESSION_TTL_DAYS` | `30`            | 会话有效天数                                              |
+| `ENTRO_SIGN_SEAL_MIN_KBITS`   | `48.0`          | 扫码时须测得的签到码信息量下限（kbit），见 `docs/SEAL.md` |
+
+### 备份
+
+数据库、上传的照片和模型都保存在 `ENTRO_SIGN_DATA_DIR` 中。可以停止服务后复制整个目录；也可以在运行期间使用 `sqlite3 <data_dir>/entro_sign.db ".backup <dest>"` 备份数据库，并复制 `uploads/` 目录。
