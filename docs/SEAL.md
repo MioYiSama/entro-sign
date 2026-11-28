@@ -81,9 +81,11 @@ README 里说的“图像加解密算法”。实现在 `src/entro_sign/services
 - 决定结果的是每幅画面分到的比特数。帧率越低的流，同样码率下每帧越清晰；码率足够高的流（上表中 30 帧/秒约 4 Mbps 起）也能通过。这套算法针对的是普通视频通话的码率。
 - 拍一张照片在有效期内把原图发出去，不经过视频编码，这套算法拦不住。这要靠人脸和定位。
 - 教师端拿得到每个时隙的种子，教师的浏览器被视为可信。
-- 还没有在真实设备上测过。DLP 投影的色轮、背光的 PWM、摩尔纹、各家手机的视频降噪都不在模拟里。阈值需要拿真实课堂的数据校准：每次扫码，服务端日志都会记下测得的 kbit。
+- 还没有在真实设备上测过。DLP 投影的色轮、背光的 PWM、摩尔纹、各家手机的视频降噪都不在模拟里。阈值需要拿真实课堂的数据校准。扫码结果追加到 `data/calibration/samples.jsonl`，记录测得的 kbit、签到码在照片中的宽度、照片尺寸、浏览器 UA 和结果；人脸尝试也记在同一文件中，只记录数值，不保存照片。设置 `ENTRO_SIGN_CALIBRATION_IMAGES=true` 后，扫码照片也会保存在 `data/calibration/scans/`。运行 `uv run python tests/calibration_report.py` 可以生成宽度和 kbit 的统计表，用来重新选择 `seal_min_kbits`。
 - 学生端取景框内的画面就是上传的画面。签到码在其中越大，测得的值越高。
 
 ## 调整
+
+设置 `ENTRO_SIGN_CALIBRATION_IMAGES=true` 可将扫码照片保存在 `data/calibration/scans/`，默认不保存。
 
 阈值用环境变量 `ENTRO_SIGN_SEAL_MIN_KBITS` 设置。画面结构的常量在 `seal.py` 和 `seal.ts` 里各有一份，必须同时修改；两边的测试固定了同一帧的 SHA-256，改了一边没改另一边会失败。

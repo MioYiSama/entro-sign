@@ -1,7 +1,7 @@
 import math
 import tempfile
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import cv2
@@ -12,7 +12,7 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from entro_sign import clock
-from entro_sign.constants import FACE_CONSISTENCY_THRESHOLD, FACE_MATCH_THRESHOLD
+from entro_sign.constants import FACE_CONSISTENCY_THRESHOLD
 from entro_sign.models import FaceChallenge, User
 from entro_sign.settings import get_settings
 
@@ -41,6 +41,8 @@ class LivenessResult:
     message: str | None = None
     feature: np.ndarray | None = None
     center_frame: bytes | None = None
+    poses: list[tuple[str, float]] = field(default_factory=list)
+    consistency: list[float] = field(default_factory=list)
 
 
 def _download_models(model_dir: Path) -> None:
@@ -96,8 +98,10 @@ class FaceEngine:
         return self.recognizer.feature(aligned).astype(np.float32, copy=False).reshape(-1)
 
     def check_liveness(self, frames: list[bytes], steps: list[str]) -> LivenessResult:
+        poses: list[tuple[str, float]] = []
+        consistency: list[float] = []
         if len(frames) != len(steps) or steps.count("center") != 1:
-            return LivenessResult(False, "动作不符合提示")
+            return LivenessResult(False, "动作不符合提示", poses=poses, consistency=consistency)
         center_feature = None
         center_frame = None
         turn_features = []
@@ -108,23 +112,24 @@ class FaceEngine:
                 except cv2.error:
                     image = None
                 if image is None:
-                    return LivenessResult(False, "没有检测到人脸", center_feature, center_frame)
+                    return LivenessResult(False, "没有检测到人脸", center_feature, center_frame, poses=poses, consistency=consistency)
                 faces = self._detect(image)
                 if len(faces) == 0:
-                    return LivenessResult(False, "没有检测到人脸", center_feature, center_frame)
+                    return LivenessResult(False, "没有检测到人脸", center_feature, center_frame, poses=poses, consistency=consistency)
                 if len(faces) > 1:
-                    return LivenessResult(False, "画面里有多张人脸", center_feature, center_frame)
+                    return LivenessResult(False, "画面里有多张人脸", center_feature, center_frame, poses=poses, consistency=consistency)
                 face = faces[0]
                 yaw = self._yaw(face)
+                poses.append((step, float(yaw)))
                 if not math.isfinite(yaw):
-                    return LivenessResult(False, "动作不符合提示", center_feature, center_frame)
+                    return LivenessResult(False, "动作不符合提示", center_feature, center_frame, poses=poses, consistency=consistency)
                 if step == "center":
                     pose_ok = abs(yaw) <= CENTER_MAX_YAW
                 else:
                     sign = STEP_SIGN.get(step)
                     pose_ok = sign is not None and sign * yaw >= TURN_MIN_YAW
                 if not pose_ok:
-                    return LivenessResult(False, "动作不符合提示", center_feature, center_frame)
+                    return LivenessResult(False, "动作不符合提示", center_feature, center_frame, poses=poses, consistency=consistency)
                 feature = self._feature(image, face)
                 if step == "center":
                     center_feature = feature
@@ -136,17 +141,18 @@ class FaceEngine:
                 similarity = self.recognizer.match(
                     center_feature.reshape(1, -1), feature.reshape(1, -1), cv2.FaceRecognizerSF_FR_COSINE
                 )
+                consistency.append(float(similarity))
                 if similarity < FACE_CONSISTENCY_THRESHOLD:
-                    return LivenessResult(False, "动作不符合提示", center_feature, center_frame)
-        return LivenessResult(True, None, center_feature, center_frame)
+                    return LivenessResult(False, "动作不符合提示", center_feature, center_frame, poses=poses, consistency=consistency)
+        return LivenessResult(True, None, center_feature, center_frame, poses=poses, consistency=consistency)
 
-    def match(self, feature: np.ndarray, enrolled: bytes) -> bool:
+    def similarity(self, feature: np.ndarray, enrolled: bytes) -> float:
         enrolled_feature = np.frombuffer(enrolled, dtype=np.float32).reshape(1, -1)
         with self._lock:
             similarity = self.recognizer.match(
                 feature.reshape(1, -1), enrolled_feature, cv2.FaceRecognizerSF_FR_COSINE
             )
-        return similarity >= FACE_MATCH_THRESHOLD
+        return float(similarity)
 
 
 def get_face_engine() -> FaceEngine:

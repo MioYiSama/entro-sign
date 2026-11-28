@@ -132,6 +132,12 @@ def find_seals(image_bytes: bytes) -> tuple[np.ndarray, list[tuple[str, np.ndarr
     return gray, found
 
 
+def symbol_px(quad: np.ndarray) -> float:
+    """Width of the whole symbol in photo pixels, the size docs/SEAL.md tabulates kbit against."""
+    edges = np.linalg.norm(quad - np.roll(quad, -1, axis=0), axis=1)
+    return float(edges.mean()) * GRID / (QR_MODULES * MODULE)
+
+
 def _rectify(gray: np.ndarray, to_image: np.ndarray) -> np.ndarray:
     """Resample the symbol and its margin onto a grid of `_PX` pixels per cell."""
     size = (GRID + 2 * _MARGIN) * _PX

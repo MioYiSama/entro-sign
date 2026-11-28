@@ -1,10 +1,10 @@
-import logging
 import random
 from datetime import timedelta
 from typing import Annotated
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import Request as HTTPRequest
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,11 +14,14 @@ from entro_sign import clock
 from entro_sign.auth import DB, Student, get_own_record, require_student, user_out
 from entro_sign.constants import (
     CHALLENGE_TTL,
+    FACE_CONSISTENCY_THRESHOLD,
+    FACE_MATCH_THRESHOLD,
     FACTOR_WINDOW,
     LATE_WINDOW,
     LOCATION_ACCURACY_CAP_M,
     MAX_ATTEMPTS,
     QR_GRACE_S,
+    QR_PERIOD_S,
 )
 from entro_sign.models import (
     Checkpoint,
@@ -52,13 +55,20 @@ from entro_sign.schemas import (
     StudentLessonRow,
     UserOut,
 )
+from entro_sign.services import calibration
 from entro_sign.services.attendance import (
     checkpoint_status,
     compute_lesson,
     has_leave,
     lesson_date,
 )
-from entro_sign.services.face import FaceEngine, consume_challenge, get_face_engine
+from entro_sign.services.face import (
+    CENTER_MAX_YAW,
+    TURN_MIN_YAW,
+    FaceEngine,
+    consume_challenge,
+    get_face_engine,
+)
 from entro_sign.services.geo import haversine_m
 from entro_sign.services.seal import (
     find_seals,
@@ -66,12 +76,11 @@ from entro_sign.services.seal import (
     parse_token,
     slot_open,
     slot_seed,
+    symbol_px,
 )
 from entro_sign.settings import get_settings
 
 router = APIRouter(prefix="/student", dependencies=[Depends(require_student)], tags=["student"])
-# uvicorn configures only its own loggers; this one reaches the server console.
-log = logging.getLogger("uvicorn.error")
 ON_LEAVE = "这天已请假，不用签到"
 
 
@@ -161,12 +170,17 @@ async def face_new_challenge(db: DB, student: Student) -> ChallengeOut:
 
 
 @router.post("/face/enroll", response_model=UserOut)
-async def face_enroll(db: DB, student: Student, challenge_id: Annotated[str, Form()],
+async def face_enroll(db: DB, student: Student, http: HTTPRequest, challenge_id: Annotated[str, Form()],
                       frames: Annotated[list[UploadFile], File()], engine: Annotated[FaceEngine, Depends(get_face_engine)]) -> UserOut:
     if await db.get(FaceProfile, student.id) is not None:
         raise HTTPException(409, "已录入人脸")
     challenge = await consume_challenge(db, challenge_id, student)
     result = await run_in_threadpool(engine.check_liveness, [await read_image(frame) for frame in frames], challenge.steps)
+    await calibration.write("face", http.headers.get("user-agent"), student_id=student.id,
+                            purpose="enroll", steps=challenge.steps, poses=[[s, y] for s, y in result.poses],
+                            consistency=result.consistency, similarity=None, ok=result.ok, message=result.message,
+                            thresholds={"center_max_yaw": CENTER_MAX_YAW, "turn_min_yaw": TURN_MIN_YAW,
+                                        "consistency": FACE_CONSISTENCY_THRESHOLD, "match": FACE_MATCH_THRESHOLD})
     if not result.ok:
         raise HTTPException(422, result.message)
     assert result.center_frame is not None and result.feature is not None
@@ -192,11 +206,16 @@ async def new_record(db: AsyncSession, checkpoint_id: int, student_id: int, *, l
 
 
 @router.post("/scan", response_model=RecordOut)
-async def student_scan(db: DB, student: Student, image: Annotated[UploadFile, File()]) -> RecordOut:
+async def student_scan(db: DB, student: Student, image: Annotated[UploadFile, File()], http: HTTPRequest) -> RecordOut:
     if await db.get(FaceProfile, student.id) is None:
         raise HTTPException(409, "请先录入人脸")
-    gray, seals = await run_in_threadpool(find_seals, await read_image(image))
+    data = await read_image(image)
+    gray, seals = await run_in_threadpool(find_seals, data)
+    ua = http.headers.get("user-agent")
+    photo: bytes | None = data
+    common = {"student_id": student.id, "width": int(gray.shape[1]), "height": int(gray.shape[0])}
     if not seals:
+        await calibration.write("scan", ua, image=photo, outcome="no_code", **common)
         raise HTTPException(422, "没有识别到二维码")
     now = clock.now()
     cp = None
@@ -206,13 +225,22 @@ async def student_scan(db: DB, student: Student, image: Annotated[UploadFile, Fi
         if parsed is None:
             continue
         candidate = await db.get(Checkpoint, parsed[0])
-        if candidate is None or not slot_open(candidate, parsed[1], now):
+        if candidate is None:
+            continue
+        slot_age_s = round(now.timestamp() - parsed[1] * QR_PERIOD_S, 2)
+        if not slot_open(candidate, parsed[1], now):
+            await calibration.write("scan", ua, image=photo, outcome="expired", checkpoint_id=candidate.id,
+                                    slot=parsed[1], slot_age_s=slot_age_s, **common)
+            photo = None
             continue
         live = True
         kbits = await run_in_threadpool(measure, gray, quad, slot_seed(candidate, parsed[1]))
-        # The numbers real phones reach are what `seal_min_kbits` has to be tuned against.
-        log.info("scan: student %s, checkpoint %s, %.1f kbit", student.id, candidate.id, kbits)
-        if kbits >= get_settings().seal_min_kbits:
+        threshold = get_settings().seal_min_kbits
+        await calibration.write("scan", ua, image=photo, outcome="accepted" if kbits >= threshold else "too_little",
+                                checkpoint_id=candidate.id, slot=parsed[1], slot_age_s=slot_age_s,
+                                kbits=round(kbits, 2), threshold=threshold, symbol_px=round(symbol_px(quad), 1), **common)
+        photo = None
+        if kbits >= threshold:
             cp = candidate
             break
     if cp is None:
@@ -268,7 +296,7 @@ async def maybe_create_late_request(db: AsyncSession, record: Record) -> None:
 
 
 @router.post("/records/{record_id}/face", response_model=AttemptResult)
-async def student_verify_face(record_id: int, db: DB, student: Student, challenge_id: Annotated[str, Form()],
+async def student_verify_face(record_id: int, db: DB, student: Student, http: HTTPRequest, challenge_id: Annotated[str, Form()],
                               frames: Annotated[list[UploadFile], File()], engine: Annotated[FaceEngine, Depends(get_face_engine)]) -> AttemptResult:
     record = await get_own_record(db, record_id, student)
     ensure_factor_open(record, "face_ok")
@@ -279,11 +307,18 @@ async def student_verify_face(record_id: int, db: DB, student: Student, challeng
     result = await run_in_threadpool(engine.check_liveness, [await read_image(frame) for frame in frames], challenge.steps)
     ok = result.ok
     message = result.message
+    similarity = None
     if ok:
         assert result.feature is not None
-        ok = await run_in_threadpool(engine.match, result.feature, profile.embedding)
+        similarity = await run_in_threadpool(engine.similarity, result.feature, profile.embedding)
+        ok = similarity >= FACE_MATCH_THRESHOLD
         if not ok:
             message = "与录入的人脸不匹配"
+    await calibration.write("face", http.headers.get("user-agent"), student_id=student.id,
+                            purpose="verify", steps=challenge.steps, poses=[[s, y] for s, y in result.poses],
+                            consistency=result.consistency, similarity=None if similarity is None else round(float(similarity), 4),
+                            ok=ok, message=message, thresholds={"center_max_yaw": CENTER_MAX_YAW,
+                            "turn_min_yaw": TURN_MIN_YAW, "consistency": FACE_CONSISTENCY_THRESHOLD, "match": FACE_MATCH_THRESHOLD})
     record.face_attempts += 1
     if ok or record.face_attempts >= MAX_ATTEMPTS:
         record.face_ok = ok

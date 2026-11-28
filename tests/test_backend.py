@@ -1,7 +1,11 @@
+import json
 import os
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 
+import cv2
+import numpy as np
+import pytest
 from conftest import Harness, checked, image_bytes, seal_image
 from fastapi.testclient import TestClient
 
@@ -9,6 +13,7 @@ from entro_sign import app
 from entro_sign.constants import QR_GRACE_S, QR_PERIOD_S
 from entro_sign.models import Checkpoint, CheckpointKind
 from entro_sign.services.seal import make_seal, parse_token, slot_open, slot_seed
+from entro_sign.settings import get_settings
 
 
 def test_qr_window(h: Harness) -> None:
@@ -49,6 +54,58 @@ def test_scan_needs_the_field(h: Harness) -> None:
     assert scan(seal_image(qr), 422)["detail"] == "二维码已过期"
 
 
+def samples() -> list[dict]:
+    path = get_settings().data_dir / "calibration" / "samples.jsonl"
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_scan_samples(h: Harness) -> None:
+    course = h.course()
+    h.enroll()
+    cp = h.lesson(course["id"])["checkpoints"][0]["id"]
+    qr = checked(h.teacher.get(f"/api/teacher/checkpoints/{cp}/qr"))
+    blurred = seal_image(qr, blur=4)
+    image = cv2.imdecode(np.frombuffer(blurred, np.uint8), cv2.IMREAD_GRAYSCALE)
+    assert image is not None
+    checked(h.student.post("/api/student/scan", files={"image": ("qr.png", blurred, "image/png")}), 422)
+    sample = samples()[-1]
+    assert sample["kind"] == "scan" and sample["outcome"] == "too_little"
+    assert sample["kbits"] < sample["threshold"] and sample["symbol_px"] > 0
+    assert (sample["height"], sample["width"]) == image.shape
+    checked(h.student.post("/api/student/scan", files={"image": ("qr.png", seal_image(qr), "image/png")}))
+    sample = samples()[-1]
+    assert sample["outcome"] == "accepted" and sample["kbits"] >= sample["threshold"]
+    result = checked(h.student.post("/api/student/scan", files={"image": ("blank.jpg", image_bytes(), "image/jpeg")}), 422)
+    assert result["detail"] == "没有识别到二维码" and samples()[-1]["outcome"] == "no_code"
+    assert all("image" not in sample for sample in samples())
+    assert not (get_settings().data_dir / "calibration" / "scans").exists()
+
+
+def test_scan_images_opt_in(h: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ENTRO_SIGN_CALIBRATION_IMAGES", "true")
+    get_settings.cache_clear()
+    course = h.course()
+    h.enroll()
+    cp = h.lesson(course["id"])["checkpoints"][0]["id"]
+    qr = checked(h.teacher.get(f"/api/teacher/checkpoints/{cp}/qr"))
+    image = seal_image(qr)
+    checked(h.student.post("/api/student/scan", files={"image": ("qr.png", image, "image/png")}))
+    sample = samples()[-1]
+    assert sample["image"] == f"scans/{sample['id']}.jpg"
+    assert (get_settings().data_dir / "calibration" / sample["image"]).read_bytes() == image
+
+
+def test_face_samples(h: Harness) -> None:
+    _, _, record = h.setup_record()
+    h.face.similarity_result = 0.0
+    assert not h.verify_face(record["id"])["ok"]
+    face_samples = [sample for sample in samples() if sample["kind"] == "face"]
+    assert [sample["purpose"] for sample in face_samples] == ["enroll", "verify"]
+    verify = face_samples[-1]
+    assert verify["similarity"] == 0.0 and verify["ok"] is False
+    assert verify["message"] == "与录入的人脸不匹配" and len(verify["poses"]) == 3
+
+
 def test_full_flow_present(h: Harness) -> None:
     course, lesson, record = h.setup_record()
     assert h.scan(record["checkpoint"]["id"])["id"] == record["id"]
@@ -83,7 +140,7 @@ def test_location_appeal(h: Harness) -> None:
 
 def test_both_fail_no_appeal(h: Harness) -> None:
     _, lesson, record = h.setup_record()
-    h.face.match_result = False
+    h.face.similarity_result = 0.0
     for _ in range(3):
         assert not h.verify_face(record["id"])["ok"]
         assert not h.location(record["id"], lat=0.05)["ok"]

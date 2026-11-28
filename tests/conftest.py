@@ -22,13 +22,14 @@ class FakeClock:
 
 
 class FakeFaceEngine:
-    match_result = True
+    similarity_result = 1.0
 
     def check_liveness(self, frames: list[bytes], steps: list[str]) -> LivenessResult:
-        return LivenessResult(True, None, np.ones(128, dtype=np.float32), frames[0])
+        return LivenessResult(True, None, np.ones(128, dtype=np.float32), frames[0],
+                              poses=[(s, 0.0) for s in steps], consistency=[1.0] * (len(steps) - 1))
 
-    def match(self, feature: np.ndarray, enrolled: bytes) -> bool:
-        return self.match_result
+    def similarity(self, feature: np.ndarray, enrolled: bytes) -> float:
+        return self.similarity_result
 
 
 def image_bytes() -> bytes:

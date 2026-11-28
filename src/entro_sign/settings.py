@@ -14,6 +14,8 @@ class Settings(BaseSettings):
     session_ttl_days: int = 30
     # Kilobits of the code's noise field a scan must reproduce; see docs/SEAL.md.
     seal_min_kbits: float = 48.0
+    # Keep each scan photo next to its calibration sample; see docs/SEAL.md.
+    calibration_images: bool = False
 
 
 @lru_cache
