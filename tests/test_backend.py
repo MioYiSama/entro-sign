@@ -1,6 +1,9 @@
+import csv
+import io
 import json
 import os
-from datetime import timedelta
+from datetime import datetime, timedelta
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import cv2
@@ -228,6 +231,42 @@ def test_override(h: Harness) -> None:
     assert h.status(lesson["id"]) == "present"
     checked(h.teacher.delete(path), 204)
     assert h.status(lesson["id"]) == "absent"
+
+
+def test_export_attendance(h: Harness) -> None:
+    course, lesson1, record = h.setup_record()
+    h.verify_face(record["id"])
+    h.location(record["id"])
+    checked(h.teacher.post(f"/api/teacher/lessons/{lesson1['id']}/end"))
+    other = TestClient(app)
+    try:
+        checked(other.post("/api/auth/register", json={"username": "student_b", "password": "password123", "display_name": "=1+1", "role": "student", "student_no": "S002"}))
+        checked(other.post("/api/student/join", json={"invite_code": course["invite_code"]}))
+        lesson2 = h.lesson(course["id"])
+        checked(h.teacher.post(f"/api/teacher/lessons/{lesson2['id']}/end"))
+        h.time.advance(minutes=16)
+        url = f"/api/teacher/courses/{course['id']}/attendance.csv"
+        response = h.teacher.get(url)
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/csv")
+        assert quote("高等数学-考勤.csv") in response.headers["content-disposition"]
+        text = response.content.decode("utf-8")
+        assert text.startswith("\ufeff")
+        rows = list(csv.reader(io.StringIO(text[1:])))
+        assert rows[0][:2] == ["学号", "姓名"]
+        assert rows[0][-5:] == ["出勤", "迟到", "请假", "缺勤", "待定"]
+        assert rows[0][2] == datetime.fromisoformat(lesson1["started_at"]).astimezone(ZoneInfo("Asia/Shanghai")).strftime("%m-%d %H:%M")
+        assert rows[1] == ["S001", "学生", "出勤", "缺勤", "1", "0", "0", "1", "0"]
+        assert rows[2] == ["S002", "'=1+1", "缺勤", "缺勤", "0", "0", "0", "2", "0"]
+        checked(h.student.get(url), 403)
+    finally:
+        other.close()
+    other_teacher = TestClient(app)
+    try:
+        checked(other_teacher.post("/api/auth/register", json={"username": "teacher_b", "password": "password123", "display_name": "教师B", "role": "teacher", "teacher_code": "T0"}))
+        checked(other_teacher.get(url), 404)
+    finally:
+        other_teacher.close()
 
 
 def test_rbac(h: Harness) -> None:

@@ -1,6 +1,11 @@
+import csv
+import io
 import os
 import secrets
+from collections.abc import Sequence
 from datetime import datetime, timedelta
+from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import delete, func, or_, select, update
@@ -61,6 +66,7 @@ from entro_sign.services.attendance import (
     lesson_date,
 )
 from entro_sign.services.seal import make_seal
+from entro_sign.settings import get_settings
 
 router = APIRouter(prefix="/teacher", dependencies=[Depends(require_teacher)])
 INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -215,16 +221,19 @@ async def teacher_create_course(body: CourseIn, db: DB, teacher: Teacher) -> Cou
     return await _course_out(db, course)
 
 
+async def _course_results(db: AsyncSession, course_id: int, student_ids: Sequence[int], now: datetime) -> list[tuple[Lesson, dict[int, StudentLessonResult]]]:
+    """Every lesson of the course, newest first, with each listed student's result."""
+    lessons = (await db.scalars(select(Lesson).where(Lesson.course_id == course_id).order_by(Lesson.started_at.desc(), Lesson.id.desc()))).all()
+    return [(lesson, await compute_lesson(db, lesson, student_ids, now)) for lesson in lessons]
+
+
 @router.get("/courses/{course_id}", response_model=CourseDetail)
 async def teacher_get_course(course_id: int, db: DB, teacher: Teacher) -> CourseDetail:
     course = await get_owned_course(db, course_id, teacher)
     students = await _students(db, course.id)
-    lessons = (await db.scalars(select(Lesson).where(Lesson.course_id == course.id).order_by(Lesson.started_at.desc(), Lesson.id.desc()))).all()
     stats = {student.id: StatusCounts() for student in students}
     summaries = []
-    now = clock.now()
-    for lesson in lessons:
-        results = await compute_lesson(db, lesson, stats.keys(), now)
+    for lesson, results in await _course_results(db, course.id, [student.id for student in students], clock.now()):
         counts = StatusCounts()
         for student_id, result in results.items():
             setattr(counts, result.status.value, getattr(counts, result.status.value) + 1)
@@ -235,6 +244,43 @@ async def teacher_get_course(course_id: int, db: DB, teacher: Teacher) -> Course
         **(await _course_out(db, course)).model_dump(),
         students=[CourseStudent(**student.model_dump(), stats=stats[student.id]) for student in students],
         lessons=summaries,
+    )
+
+
+# Same words as lessonStatusLabel in src/lib/labels.ts.
+STATUS_LABEL = {
+    LessonStatus.present: "出勤",
+    LessonStatus.late: "迟到",
+    LessonStatus.leave: "请假",
+    LessonStatus.absent: "缺勤",
+    LessonStatus.pending: "待定",
+}
+
+
+def _cell(text: str) -> str:
+    # Spreadsheet formulas can be embedded in student-provided text.
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+
+
+@router.get("/courses/{course_id}/attendance.csv", response_class=Response,
+            responses={200: {"content": {"text/csv": {"schema": {"type": "string"}}}, "description": "CSV"}})
+async def teacher_export_attendance(course_id: int, db: DB, teacher: Teacher) -> Response:
+    course = await get_owned_course(db, course_id, teacher)
+    students = await _students(db, course.id)
+    results = await _course_results(db, course.id, [student.id for student in students], clock.now())
+    results.reverse()
+    zone = ZoneInfo(get_settings().timezone)
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(["学号", "姓名", *(lesson.started_at.astimezone(zone).strftime("%m-%d %H:%M") for lesson, _ in results), *STATUS_LABEL.values()])
+    for student in students:
+        statuses = [lesson_results[student.id].status for _, lesson_results in results]
+        writer.writerow([_cell(student.student_no or ""), _cell(student.display_name), *(STATUS_LABEL[status] for status in statuses),
+                         *(statuses.count(status) for status in STATUS_LABEL)])
+    return Response(
+        content=("\ufeff" + buffer.getvalue()).encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename=\"attendance.csv\"; filename*=UTF-8''{quote(course.name + '-考勤.csv')}"},
     )
 
 

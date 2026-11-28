@@ -156,7 +156,12 @@
 
         {#if c.lessons.length}
           <section class="stack">
-            <h2>课堂记录</h2>
+            <div class="spread">
+              <h2>课堂记录</h2>
+              <a class="btn secondary sm" href="/api/teacher/courses/{id}/attendance.csv" download
+                >导出</a
+              >
+            </div>
             <div class="table-wrap">
               <table class="table">
                 <thead>

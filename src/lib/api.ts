@@ -1443,6 +1443,94 @@ export const createTeacherDeleteCourse = <TError = globalThis.Error & { info?: H
       return createMutation(() => ({ ...getTeacherDeleteCourseMutationOptions(options?.()) }), queryClient);
     }
 
+export const getTeacherExportAttendanceUrl = (courseId: number,) => {
+
+
+
+
+  return `/api/teacher/courses/${courseId}/attendance.csv`
+}
+
+/**
+ * @summary Teacher Export Attendance
+ */
+export const teacherExportAttendance = async (courseId: number, options?: RequestInit): Promise<string> => {
+
+  const res = await fetch(getTeacherExportAttendanceUrl(courseId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+  if (!res.ok) {
+
+    const err: globalThis.Error & {info?: string, status?: number} = new globalThis.Error();
+    const data : string = body ? JSON.parse(body) : {}
+    err.info = data;
+    err.status = res.status;
+    throw err;
+  }
+  const data: string = body !== null ? body : ''
+  return data
+}
+
+
+
+
+
+export const getTeacherExportAttendanceQueryKey = (courseId: number,) => {
+    return [
+    `/api/teacher/courses/${courseId}/attendance.csv`
+    ] as const;
+    }
+
+
+export const getTeacherExportAttendanceQueryOptions = <TData = Awaited<ReturnType<typeof teacherExportAttendance>>, TError = globalThis.Error & { info?: HTTPValidationError; status?: number }>(courseId: number, options?: { query?:Partial<CreateQueryOptions<Awaited<ReturnType<typeof teacherExportAttendance>>, TError, TData>>, fetch?: RequestInit}
+) => {
+
+const {query: queryOptions, fetch: fetchOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getTeacherExportAttendanceQueryKey(courseId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof teacherExportAttendance>>> = ({ signal }) => teacherExportAttendance(courseId, { signal, ...fetchOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: courseId !== null && courseId !== undefined, ...queryOptions} as CreateQueryOptions<Awaited<ReturnType<typeof teacherExportAttendance>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type TeacherExportAttendanceQueryResult = NonNullable<Awaited<ReturnType<typeof teacherExportAttendance>>>
+export type TeacherExportAttendanceQueryError = globalThis.Error & { info?: HTTPValidationError; status?: number }
+
+
+/** @summary Teacher Export Attendance */
+export function createTeacherExportAttendance<TData = Awaited<ReturnType<typeof teacherExportAttendance>>, TError = globalThis.Error & { info?: HTTPValidationError; status?: number }>(
+ courseId: () =>  number, options?: () => { query?:Partial<CreateQueryOptions<Awaited<ReturnType<typeof teacherExportAttendance>>, TError, TData>>, fetch?: RequestInit}
+ , queryClient?: () => QueryClient
+ ): CreateQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+
+
+  const query = createQuery(() => getTeacherExportAttendanceQueryOptions(courseId(),options?.()), queryClient) as CreateQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return query
+}
+
+
+
+
+
+
+
 export const getTeacherResetInviteUrl = (courseId: number,) => {
 
 
