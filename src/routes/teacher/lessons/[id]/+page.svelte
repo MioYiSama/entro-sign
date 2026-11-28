@@ -116,12 +116,17 @@
       {#if l.ended_at}
         <span class="muted">{formatTime(l.ended_at)} 下课</span>
       {:else}
-        <ConfirmButton
-          label="下课"
-          confirmLabel="确认下课"
-          disabled={end.isPending}
-          onconfirm={() => end.mutate({ lessonId: id })}
-        />
+        <div class="row">
+          <a class="btn" href="/teacher/lessons/{l.id}/screen" target="_blank" rel="noopener"
+            >投屏</a
+          >
+          <ConfirmButton
+            label="下课"
+            confirmLabel="确认下课"
+            disabled={end.isPending}
+            onconfirm={() => end.mutate({ lessonId: id })}
+          />
+        </div>
       {/if}
     </div>
     {#if actionError}<p class="error">{errorMessage(actionError)}</p>{/if}
@@ -176,12 +181,6 @@
               <h2>{checkpointKindLabel[open.kind]}</h2>
               <span class="timer num">{countdown(open.closes_at, now.value)}</span>
             </div>
-            <a
-              class="btn lg block"
-              href="/teacher/checkpoints/{open.id}/screen?lesson={l.id}"
-              target="_blank"
-              rel="noopener">投屏</a
-            >
             <button
               class="btn secondary block"
               disabled={closeCp.isPending}

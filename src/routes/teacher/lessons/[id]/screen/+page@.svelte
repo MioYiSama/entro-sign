@@ -8,36 +8,48 @@
   import { useNow } from "#lib/now.svelte";
   import { createSeal, FRAME_MS, FRAMES, GRID } from "#lib/seal";
 
-  const id = $derived(Number(page.params.id));
-  const lessonId = $derived(Number(page.url.searchParams.get("lesson")));
+  const lessonId = $derived(Number(page.params.id));
   const now = useNow(250);
   const lesson = createTeacherGetLesson(
     () => lessonId,
-    () => ({ query: { enabled: lessonId > 0 } }),
+    () => ({ query: { refetchInterval: 3000 } }),
   );
-  const kind = $derived(lesson.data?.checkpoints.find((c) => c.id === id)?.kind);
+  const l = $derived(lesson.data);
+  // At most one checkpoint is open at a time; same rule as the lesson page.
+  const open = $derived(
+    l && !l.ended_at
+      ? (l.checkpoints.find((c) => new Date(c.closes_at).getTime() > now.value) ?? null)
+      : null,
+  );
+  const openId = $derived(open?.id ?? null);
 
   let qr = $state<QrOut | null>(null);
-  let ended = $state(false);
   let error = $state("");
 
-  // Self-scheduling poll: each response says how long the current slot lives.
+  // Self-scheduling poll for whichever checkpoint is open; each response says how long the slot lives.
   $effect(() => {
-    const checkpointId = id;
+    const checkpointId = openId;
+    qr = null;
+    if (checkpointId === null) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let stopped = false;
     const tick = async () => {
       try {
-        qr = await teacherCheckpointQr(checkpointId);
+        const next = await teacherCheckpointQr(checkpointId);
+        if (stopped) return;
+        qr = next;
         error = "";
-        if (!stopped) timer = setTimeout(tick, Math.max(qr.refresh_in_ms, 200));
+        timer = setTimeout(tick, Math.max(next.refresh_in_ms, 200));
       } catch (e) {
+        if (stopped) return;
         if (errorStatus(e) === 409) {
-          ended = true;
+          // Closed early from the lesson page: drop the code and let the lesson poll catch up.
+          qr = null;
+          void lesson.refetch();
           return;
         }
         error = errorMessage(e);
-        if (!stopped) timer = setTimeout(tick, 2000);
+        timer = setTimeout(tick, 2000);
       }
     };
     void tick();
@@ -85,17 +97,19 @@
 <svelte:head><title>投屏 · 熵签</title></svelte:head>
 
 <main>
-  {#if ended}
-    <p class="ended">已结束</p>
-  {:else if qr}
+  {#if l?.ended_at}
+    <p class="ended">已下课</p>
+  {:else if qr && open}
     <canvas bind:this={canvas} width={GRID} height={GRID} style:width="{side}px"></canvas>
     <p class="meta">
-      {#if lesson.data}<span>{lesson.data.course.name}</span>{/if}
-      {#if kind}<span>{checkpointKindLabel[kind]}</span>{/if}
+      <span>{l?.course.name}</span>
+      <span>{checkpointKindLabel[open.kind]}</span>
       <span class="num timer">{countdown(qr.closes_at, now.value)}</span>
     </p>
+  {:else if l}
+    <p class="ended">{l.course.name}</p>
   {/if}
-  {#if error}<p class="error">{error}</p>{/if}
+  {#if error || lesson.error}<p class="error">{error || errorMessage(lesson.error)}</p>{/if}
 </main>
 
 <style>
